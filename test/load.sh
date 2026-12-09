@@ -193,7 +193,8 @@ sleep "$run_for"
 printf "\tFinished, after %s seconds.\n" "$run_for"
 
 generate_report "$output_format"
+status=$?
 
 printf "\tDone.\n"
 
-exit $?
+exit "$status"
