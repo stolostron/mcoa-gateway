@@ -351,6 +351,7 @@ type apiOptions struct {
 	alertmanagerFanoutEndpoints []string
 	alertmanagerAccessorToken   string
 	ratelimiterAddr             string
+	mcraKubeconfig              string
 	probesEndpoint              string
 	tracesWriteOTLPGRPCEndpoint string
 	tracesWriteOTLPHTTPEndpoint string
@@ -451,6 +452,12 @@ func withRateLimiter(addr string) apiOption {
 	}
 }
 
+func withMCRAKubeconfig(path string) apiOption {
+	return func(o *apiOptions) {
+		o.mcraKubeconfig = path
+	}
+}
+
 func newObservatoriumAPIService(
 	e e2e.Environment,
 	options ...apiOption,
@@ -477,8 +484,13 @@ func newObservatoriumAPIService(
 		"--tls.client-auth-type": "VerifyClientCertIfGiven",
 		"--tenants.config":       filepath.Join(e.SharedDir(), configSharedDir, "tenants.yaml"),
 		"--log.level":            logLevelDebug,
-		"--mcra.disable":         "true",
 	})
+
+	if opts.mcraKubeconfig != "" {
+		args = append(args, "--mcra.kubeconfig="+opts.mcraKubeconfig)
+	} else {
+		args = append(args, "--mcra.disable=true")
+	}
 
 	if opts.metricsReadEndpoint != "" && opts.metricsWriteEndpoint != "" {
 		args = append(args, "--metrics.read.endpoint="+opts.metricsReadEndpoint)

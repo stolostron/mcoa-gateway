@@ -104,6 +104,7 @@ type config struct {
 	middleware      middlewareConfig
 	internalTracing internalTracingConfig
 	mcraDisable     bool
+	mcraKubeconfig  string
 	mcraMaxTenants  int
 }
 
@@ -632,6 +633,7 @@ func main() {
 			base := mcra.Options{
 				Logger:     logger,
 				MaxTenants: cfg.mcraMaxTenants,
+				Kubeconfig: cfg.mcraKubeconfig,
 			}
 			deriveOpts := base
 			deriveOpts.Mode = mcra.ModeDerive
@@ -1304,6 +1306,8 @@ func parseFlags() (config, error) {
 		"The time duration to buffer up concurrent requests.")
 	flag.BoolVar(&cfg.mcraDisable, "mcra.disable", false,
 		"Trust the client tenant header on read APIs and do not call the hub. Without this flag the gateway lists MulticlusterRoleAssignment and PlacementDecision as itself.")
+	flag.StringVar(&cfg.mcraKubeconfig, "mcra.kubeconfig", "",
+		"kubeconfig for listing MulticlusterRoleAssignment and PlacementDecision. Empty uses in-cluster config. Ignored when --mcra.disable is set.")
 	flag.IntVar(&cfg.mcraMaxTenants, "mcra.max-tenants", 0,
 		"Maximum ManagedClusters a derived read may cover. Values <= 0 use 100. "+
 			"Over the limit the request fails with 400 and the list is not truncated. "+
