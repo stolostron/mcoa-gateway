@@ -162,8 +162,8 @@ func TestAlertmanagerApiProxy(t *testing.T) {
 		testutil.Ok(t, err)
 		testutil.Equals(t, 0, len(silenceResult.Payload))
 
-		// Match critical alerts; tenancy enforcer injects tenant_id=test-oidc so only
-		// that tenant's critical alert is silenced. startsAt is in the past so the
+		// Name this tenant as an equality. The gateway keeps that matcher, so only
+		// this tenant's critical alert is silenced. startsAt is in the past so the
 		// silence is active even if the Alertmanager clock lags the test host.
 		ok, err := tenantSilenceClient.PostSilences(
 			&silence.PostSilencesParams{
@@ -174,6 +174,12 @@ func TestAlertmanagerApiProxy(t *testing.T) {
 						StartsAt:  toDateTimePtr(t, time.Now().Add(-time.Minute)),
 						EndsAt:    toDateTimePtr(t, time.Now().Add(time.Hour)),
 						Matchers: []*models.Matcher{
+							{
+								IsEqual: toBoolPtr(t, true),
+								IsRegex: toBoolPtr(t, false),
+								Name:    toStrPtr(t, "tenant_id"),
+								Value:   toStrPtr(t, defaultTenantName),
+							},
 							{
 								IsEqual: toBoolPtr(t, true),
 								IsRegex: toBoolPtr(t, false),
