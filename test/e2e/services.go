@@ -351,6 +351,8 @@ type apiOptions struct {
 	alertmanagerFanoutEndpoints []string
 	alertmanagerAccessorToken   string
 	ratelimiterAddr             string
+	userpermsKubeconfig         string
+	userpermsName               string
 	probesEndpoint              string
 	tracesWriteOTLPGRPCEndpoint string
 	tracesWriteOTLPHTTPEndpoint string
@@ -451,6 +453,13 @@ func withRateLimiter(addr string) apiOption {
 	}
 }
 
+func withUserPerms(kubeconfig, name string) apiOption {
+	return func(o *apiOptions) {
+		o.userpermsKubeconfig = kubeconfig
+		o.userpermsName = name
+	}
+}
+
 func newObservatoriumAPIService(
 	e e2e.Environment,
 	options ...apiOption,
@@ -478,6 +487,13 @@ func newObservatoriumAPIService(
 		"--tenants.config":       filepath.Join(e.SharedDir(), configSharedDir, "tenants.yaml"),
 		"--log.level":            logLevelDebug,
 	})
+
+	if opts.userpermsKubeconfig != "" {
+		args = append(args, "--userperms.kubeconfig="+opts.userpermsKubeconfig)
+		args = append(args, "--userperms.name="+opts.userpermsName)
+	} else {
+		args = append(args, "--userperms.disable=true")
+	}
 
 	if opts.metricsReadEndpoint != "" && opts.metricsWriteEndpoint != "" {
 		args = append(args, "--metrics.read.endpoint="+opts.metricsReadEndpoint)
