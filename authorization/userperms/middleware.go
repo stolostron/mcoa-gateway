@@ -1,4 +1,4 @@
-package mcra
+package userperms
 
 import (
 	"context"
@@ -45,13 +45,18 @@ func normalizeMaxTenants(n int) int {
 // There is no tenant header field. The chain that calls NewMiddleware records
 // the header name in the request context.
 type Options struct {
-	// TTL is how long a successful snapshot is reused.
+	// TTL is how long a successful per-subject result is reused.
 	// Zero or negative selects 30s.
 	TTL time.Duration
 
 	// Kubeconfig is the hub kubeconfig the gateway uses to list as itself.
-	// Empty selects in-cluster config.
+	// Empty selects in-cluster config. Impersonation in that file is cleared.
 	Kubeconfig string
+
+	// Name is the UserPermission object to read.
+	// metadata.name is the ClusterRole name. Other objects in the list are ignored.
+	// Empty panics on the real hub path.
+	Name string
 
 	// Logger receives list failures. Nil discards them.
 	// A line includes the subject, not a bearer token.
@@ -61,10 +66,10 @@ type Options struct {
 	Mode Mode
 
 	// MaxTenants caps a derived allow-list. <=0 selects defaultMaxTenants.
-	// Intersect does not read it. It is not part of the snapshot key.
+	// Intersect does not read it.
 	MaxTenants int
 
-	// loader and now are test seams. Either one selects a private snapshot.
+	// loader and now are test seams. Either one selects a private cache.
 	loader loader
 	now    func() time.Time
 }
@@ -73,14 +78,14 @@ type Options struct {
 // It panics if Mode is unknown, or if the hub config cannot be loaded.
 // Call it while building the router, not per request.
 //
-// ModeDerive and ModeIntersect share one snapshot when Kubeconfig and TTL
-// match. Mode and MaxTenants stay out of snapshotKey. The cached value is the
-// full grantIndex. The cap is applied when the set is read.
+// The gateway lists UserPermissions with its own credentials and impersonates
+// the authenticated user and groups. Cluster names come from status.bindings
+// on the object named Options.Name.
 func NewMiddleware(opts Options) authentication.Middleware {
 	switch opts.Mode {
 	case ModeIntersect, ModeDerive:
 	default:
-		panic("mcra: unknown mode")
+		panic("userperms: unknown mode")
 	}
 	opts.MaxTenants = normalizeMaxTenants(opts.MaxTenants)
 	if opts.TTL <= 0 {
@@ -90,7 +95,7 @@ func NewMiddleware(opts Options) authentication.Middleware {
 	if logger == nil {
 		logger = log.NewNopLogger()
 	}
-	snap := acquireSnapshot(opts)
+	cached := acquireCache(opts)
 	return func(next http.Handler) http.Handler {
 		return http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
 			var requested string
@@ -117,10 +122,10 @@ func NewMiddleware(opts Options) authentication.Middleware {
 				httperr.PrometheusAPIError(w, "subject credential required", http.StatusUnauthorized)
 				return
 			}
-			index, err := snap.grants(r.Context())
+			allowed, err := cached.clusters(r.Context(), user, groups)
 			if err != nil {
 				level.Error(logger).Log(
-					"msg", "multicluster role assignment list failed",
+					"msg", "userpermissions list failed",
 					"err", err,
 					"subject", user,
 				)
@@ -131,7 +136,6 @@ func NewMiddleware(opts Options) authentication.Middleware {
 				httperr.PrometheusAPIError(w, "cannot evaluate cluster access", status)
 				return
 			}
-			allowed := index.clusters(user, groups)
 
 			var admittedTenant string
 			switch opts.Mode {
@@ -183,15 +187,15 @@ func subjectFromContext(ctx context.Context) (user string, groups []string, ok b
 	return user, groups, true
 }
 
-// HeaderChain is the read chain for --mcra.disable.
+// HeaderChain is the read chain for --userperms.disable.
 // It requires the client tenant header and looks up that tenant's authenticator,
 // falling back to DefaultTenantName. It does not call NewMiddleware.
 func HeaderChain(pm *authentication.ProviderManager, header string) authentication.Middleware {
 	if pm == nil {
-		panic("mcra: nil provider manager")
+		panic("userperms: nil provider manager")
 	}
 	if header == "" {
-		panic("mcra: empty tenant header")
+		panic("userperms: empty tenant header")
 	}
 	return compose(
 		authentication.WithTenantFromHeader(header),
@@ -199,7 +203,7 @@ func HeaderChain(pm *authentication.ProviderManager, header string) authenticati
 	)
 }
 
-// ReadChain is authentication plus the MulticlusterRoleAssignment allow-list.
+// ReadChain is authentication plus the named UserPermission allow-list.
 // Callers that enforce PromQL or LogQL labels append authorization.WithTenantLabel
 // after it. Alertmanager does not. It parses GetTenant with tenantAllowList in
 // api/metrics/v1.
@@ -209,10 +213,10 @@ func HeaderChain(pm *authentication.ProviderManager, header string) authenticati
 // manager, or an empty header. It calls NewMiddleware, which loads hub config.
 func ReadChain(pm *authentication.ProviderManager, header string, opts Options) authentication.Middleware {
 	if pm == nil {
-		panic("mcra: nil provider manager")
+		panic("userperms: nil provider manager")
 	}
 	if header == "" {
-		panic("mcra: empty tenant header")
+		panic("userperms: empty tenant header")
 	}
 	switch opts.Mode {
 	case ModeDerive:
@@ -228,7 +232,7 @@ func ReadChain(pm *authentication.ProviderManager, header string, opts Options) 
 			NewMiddleware(opts),
 		)
 	default:
-		panic("mcra: unknown mode")
+		panic("userperms: unknown mode")
 	}
 }
 

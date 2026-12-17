@@ -25,34 +25,33 @@ import (
 
 	"github.com/efficientgo/core/testutil"
 	"github.com/efficientgo/e2e"
-	mcrav1beta1 "github.com/stolostron/multicluster-role-assignment/api/v1beta1"
+	clusterviewv1alpha1 "github.com/stolostron/cluster-lifecycle-api/clusterview/v1alpha1"
 	metav1 "k8s.io/apimachinery/pkg/apis/meta/v1"
 	"k8s.io/client-go/transport"
-	clusterv1beta1 "open-cluster-management.io/api/cluster/v1beta1"
 
 	"github.com/stolostron/mcoa-gateway/test/testtls"
 )
 
-const mcraTenantsYAML = `tenants:
+const userpermsTenantsYAML = `tenants:
 - name: __mcoa_default__
   id: 1610b0c3-c509-4592-a256-a1871353dbfa
   mTLS: {}
 `
 
 const (
-	mcraUpstreamBody       = `{"status":"success","data":{"resultType":"vector","result":[]}}`
-	mcraTracesTenantHeader = "X-Tenant"
+	userpermsUpstreamBody       = `{"status":"success","data":{"resultType":"vector","result":[]}}`
+	userpermsTracesTenantHeader = "X-Tenant"
 )
 
-func TestMCRAAuthorization(t *testing.T) {
+func TestUserPermissionAuthorization(t *testing.T) {
 	t.Parallel()
 
 	e, err := e2e.New(e2e.WithName(uniqueE2ENetworkName(t)))
 	testutil.Ok(t, err)
 	t.Cleanup(e.Close)
 
-	var hub mcraRecorded[mcraHubHit]
-	var upstream mcraRecorded[mcraUpstreamHit]
+	var hub userpermsRecorded[userpermsHubHit]
+	var upstream userpermsRecorded[userpermsUpstreamHit]
 	t.Cleanup(func() {
 		if !t.Failed() {
 			return
@@ -61,17 +60,17 @@ func TestMCRAAuthorization(t *testing.T) {
 		t.Logf("upstream requests:\n%s", formatHits(upstream.copy()))
 	})
 
-	hubAddr := serveOnHost(t, e, mcraHubHandler(&hub), hubTLSConfig(t))
-	upAddr := serveOnHost(t, e, mcraUpstreamHandler(&upstream), nil)
-	kubeconfig := writeMCRAKubeconfig(t, e, "https://"+hubAddr)
-	writeMCRACerts(t, e)
-	writeMCRATenants(t, e)
+	hubAddr := serveOnHost(t, e, userpermsHubHandler(&hub), hubTLSConfig(t))
+	upAddr := serveOnHost(t, e, userpermsUpstreamHandler(&upstream), nil)
+	kubeconfig := writeUserPermsKubeconfig(t, e, "https://"+hubAddr)
+	writeUserPermsCerts(t, e)
+	writeUserPermsTenants(t, e)
 
 	api, err := newObservatoriumAPIService(
 		e,
 		withMetricsEndpoints("http://"+upAddr, "http://"+upAddr),
 		withJaegerEndpoint("http://"+upAddr),
-		withMCRAKubeconfig(kubeconfig),
+		withUserPerms(kubeconfig, "view"),
 	)
 	testutil.Ok(t, err)
 	testutil.Ok(t, e2e.StartAndWaitReady(api))
@@ -79,36 +78,36 @@ func TestMCRAAuthorization(t *testing.T) {
 	endpoint := api.Endpoint("https")
 	metricsURL := "https://" + endpoint + "/api/metrics/v1/api/v1/query?query=up"
 	tracesURL := "https://" + endpoint + "/api/traces/v1/api/services"
-	alice := mcraClient(t, e, "alice.pem", "alice.key")
-	bob := mcraClient(t, e, "bob.pem", "bob.key")
-	dave := mcraClient(t, e, "dave.pem", "dave.key")
+	alice := userpermsClient(t, e, "alice.pem", "alice.key")
+	bob := userpermsClient(t, e, "bob.pem", "bob.key")
+	dave := userpermsClient(t, e, "dave.pem", "dave.key")
 
 	t.Run("derive_ignores_client_header", func(t *testing.T) {
 		before := upstream.len()
-		code, body := mcraDo(t, alice, metricsURL, metricsTenantHeader, "client-supplied")
+		code, body := userpermsDo(t, alice, metricsURL, metricsTenantHeader, "client-supplied")
 		testutil.Equals(t, http.StatusOK, code, "%s", body)
 		assertMetricsUpstream(t, upstream.after(before), "cluster-a|cluster-b",
 			[]string{"cluster-a", "cluster-b"}, []string{"client-supplied"})
-		assertHubListedAsItself(t, hub.copy())
+		assertHubImpersonates(t, hub.copy(), "alice", "clients")
 	})
 
 	t.Run("derive_without_client_header", func(t *testing.T) {
 		before := upstream.len()
-		code, body := mcraDo(t, alice, metricsURL, "", "")
+		code, body := userpermsDo(t, alice, metricsURL, "", "")
 		testutil.Equals(t, http.StatusOK, code, "%s", body)
 		assertMetricsUpstream(t, upstream.after(before), "cluster-a|cluster-b", nil, nil)
 	})
 
 	t.Run("derive_group_from_cert_ou", func(t *testing.T) {
 		before := upstream.len()
-		code, body := mcraDo(t, dave, metricsURL, "", "")
+		code, body := userpermsDo(t, dave, metricsURL, "", "")
 		testutil.Equals(t, http.StatusOK, code, "%s", body)
 		assertMetricsUpstream(t, upstream.after(before), "cluster-z", []string{"cluster-z"}, []string{"cluster-a"})
 	})
 
 	t.Run("derive_denies_empty_grant", func(t *testing.T) {
 		before := upstream.len()
-		code, body := mcraDo(t, bob, metricsURL, metricsTenantHeader, "cluster-a")
+		code, body := userpermsDo(t, bob, metricsURL, metricsTenantHeader, "cluster-a")
 		testutil.Equals(t, http.StatusForbidden, code, "%s", body)
 		testutil.Equals(t, "no access to any cluster", promError(body), "%s", body)
 		testutil.Equals(t, before, upstream.len())
@@ -116,14 +115,14 @@ func TestMCRAAuthorization(t *testing.T) {
 
 	t.Run("intersect_keeps_request_order", func(t *testing.T) {
 		before := upstream.len()
-		code, body := mcraDo(t, alice, tracesURL, mcraTracesTenantHeader, "cluster-b|nope|cluster-a")
+		code, body := userpermsDo(t, alice, tracesURL, userpermsTracesTenantHeader, "cluster-b|nope|cluster-a")
 		testutil.Equals(t, http.StatusOK, code, "%s", body)
 		assertTracesUpstream(t, upstream.after(before), "cluster-b|cluster-a")
 	})
 
 	t.Run("intersect_denies_unknown_cluster", func(t *testing.T) {
 		before := upstream.len()
-		code, body := mcraDo(t, alice, tracesURL, mcraTracesTenantHeader, "nope")
+		code, body := userpermsDo(t, alice, tracesURL, userpermsTracesTenantHeader, "nope")
 		testutil.Equals(t, http.StatusForbidden, code, "%s", body)
 		testutil.Equals(t, "no access to the requested clusters", promError(body), "%s", body)
 		testutil.Equals(t, before, upstream.len())
@@ -131,7 +130,7 @@ func TestMCRAAuthorization(t *testing.T) {
 
 	t.Run("intersect_requires_header", func(t *testing.T) {
 		before := upstream.len()
-		code, body := mcraDo(t, alice, tracesURL, "", "")
+		code, body := userpermsDo(t, alice, tracesURL, "", "")
 		testutil.Equals(t, http.StatusBadRequest, code, "%s", body)
 		testutil.Equals(t, before, upstream.len())
 	})
@@ -180,30 +179,9 @@ func hubTLSConfig(t *testing.T) *tls.Config {
 	return &tls.Config{Certificates: []tls.Certificate{cert}}
 }
 
-func mcraHubHandler(log *mcraRecorded[mcraHubHit]) http.Handler {
-	assignments := mcrav1beta1.MulticlusterRoleAssignmentList{
-		TypeMeta: metav1.TypeMeta{
-			Kind:       "MulticlusterRoleAssignmentList",
-			APIVersion: mcrav1beta1.GroupVersion.String(),
-		},
-		Items: []mcrav1beta1.MulticlusterRoleAssignment{
-			mcraAssignment("User", "alice", "sets", "app"),
-			mcraAssignment("User", "bob", "sets", "missing"),
-			mcraAssignment("Group", "sre", "sets", "plat"),
-		},
-	}
-	decisions := clusterv1beta1.PlacementDecisionList{
-		TypeMeta: metav1.TypeMeta{
-			Kind:       "PlacementDecisionList",
-			APIVersion: clusterv1beta1.GroupVersion.String(),
-		},
-		Items: []clusterv1beta1.PlacementDecision{
-			placementDecision("sets", "app", "app", "cluster-a", "cluster-b"),
-			placementDecision("sets", "plat", "plat", "cluster-z"),
-		},
-	}
+func userpermsHubHandler(log *userpermsRecorded[userpermsHubHit]) http.Handler {
 	return http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
-		log.add(mcraHubHit{
+		log.add(userpermsHubHit{
 			method:           r.Method,
 			path:             r.URL.Path,
 			authorization:    r.Header.Get("Authorization"),
@@ -211,72 +189,71 @@ func mcraHubHandler(log *mcraRecorded[mcraHubHit]) http.Handler {
 			impersonateGroup: strings.Join(r.Header.Values(transport.ImpersonateGroupHeader), ","),
 		})
 		if r.Header.Get("Authorization") != "Bearer gateway-token" ||
-			r.Header.Get(transport.ImpersonateUserHeader) != "" ||
-			len(r.Header.Values(transport.ImpersonateGroupHeader)) > 0 {
+			r.Header.Get(transport.ImpersonateUserHeader) == "" {
 			writeUnauthorized(w)
 			return
 		}
-		switch {
-		case strings.HasSuffix(r.URL.Path, "/multiclusterroleassignments"):
-			writeJSON(w, assignments)
-		case strings.HasSuffix(r.URL.Path, "/placementdecisions"):
-			writeJSON(w, decisions)
-		default:
+		if !strings.HasSuffix(r.URL.Path, "/userpermissions") {
 			http.NotFound(w, r)
+			return
 		}
+		var items []clusterviewv1alpha1.UserPermission
+		switch r.Header.Get(transport.ImpersonateUserHeader) {
+		case "alice":
+			items = []clusterviewv1alpha1.UserPermission{
+				userPermission("admin", "evil"),
+				userPermission("view", "cluster-a", "cluster-b"),
+			}
+		case "dave":
+			items = []clusterviewv1alpha1.UserPermission{
+				userPermission("view", "cluster-z"),
+			}
+		default:
+			items = []clusterviewv1alpha1.UserPermission{
+				userPermission("admin", "cluster-a"),
+			}
+		}
+		writeJSON(w, clusterviewv1alpha1.UserPermissionList{
+			TypeMeta: metav1.TypeMeta{
+				Kind:       "UserPermissionList",
+				APIVersion: clusterviewv1alpha1.SchemeGroupVersion.String(),
+			},
+			Items: items,
+		})
 	})
 }
 
-func mcraUpstreamHandler(log *mcraRecorded[mcraUpstreamHit]) http.Handler {
+func userPermission(name string, clusters ...string) clusterviewv1alpha1.UserPermission {
+	bindings := make([]clusterviewv1alpha1.ClusterBinding, 0, len(clusters))
+	for _, cluster := range clusters {
+		bindings = append(bindings, clusterviewv1alpha1.ClusterBinding{
+			Cluster:    cluster,
+			Scope:      clusterviewv1alpha1.BindingScopeCluster,
+			Namespaces: []string{"*"},
+		})
+	}
+	return clusterviewv1alpha1.UserPermission{
+		ObjectMeta: metav1.ObjectMeta{Name: name},
+		Status:     clusterviewv1alpha1.UserPermissionStatus{Bindings: bindings},
+	}
+}
+
+func userpermsUpstreamHandler(log *userpermsRecorded[userpermsUpstreamHit]) http.Handler {
 	return http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
-		log.add(mcraUpstreamHit{
+		log.add(userpermsUpstreamHit{
 			method:       r.Method,
 			path:         r.URL.Path,
 			rawQuery:     r.URL.RawQuery,
 			thanosTenant: r.Header.Get(metricsTenantHeader),
-			xTenant:      r.Header.Get(mcraTracesTenantHeader),
+			xTenant:      r.Header.Get(userpermsTracesTenantHeader),
 		})
 		w.Header().Set("Content-Type", "application/json")
 		w.WriteHeader(http.StatusOK)
-		_, _ = w.Write([]byte(mcraUpstreamBody))
+		_, _ = w.Write([]byte(userpermsUpstreamBody))
 	})
 }
 
-func mcraAssignment(kind, name, namespace, placement string) mcrav1beta1.MulticlusterRoleAssignment {
-	return mcrav1beta1.MulticlusterRoleAssignment{
-		Spec: mcrav1beta1.MulticlusterRoleAssignmentSpec{
-			Subject: mcrav1beta1.Subject{Kind: kind, Name: name},
-			RoleAssignments: []mcrav1beta1.RoleAssignment{{
-				Name:        "view",
-				ClusterRole: "view",
-				ClusterSelection: mcrav1beta1.ClusterSelection{
-					Type: "placements",
-					Placements: []mcrav1beta1.PlacementRef{{
-						Namespace: namespace,
-						Name:      placement,
-					}},
-				},
-			}},
-		},
-	}
-}
-
-func placementDecision(namespace, placement, name string, clusters ...string) clusterv1beta1.PlacementDecision {
-	items := make([]clusterv1beta1.ClusterDecision, 0, len(clusters))
-	for _, cluster := range clusters {
-		items = append(items, clusterv1beta1.ClusterDecision{ClusterName: cluster, Reason: "Selected"})
-	}
-	return clusterv1beta1.PlacementDecision{
-		ObjectMeta: metav1.ObjectMeta{
-			Namespace: namespace,
-			Name:      name,
-			Labels:    map[string]string{clusterv1beta1.PlacementLabel: placement},
-		},
-		Status: clusterv1beta1.PlacementDecisionStatus{Decisions: items},
-	}
-}
-
-func writeMCRAKubeconfig(t *testing.T, e e2e.Environment, server string) string {
+func writeUserPermsKubeconfig(t *testing.T, e e2e.Environment, server string) string {
 	t.Helper()
 	if !strings.HasPrefix(server, "https://") {
 		t.Fatalf("hub URL %q is not https", server)
@@ -305,7 +282,7 @@ current-context: ctx
 	return path
 }
 
-func writeMCRACerts(t *testing.T, e e2e.Environment) {
+func writeUserPermsCerts(t *testing.T, e e2e.Environment) {
 	t.Helper()
 	testutil.Ok(t, testtls.GenerateCertsWithClients(
 		filepath.Join(e.SharedDir(), certsSharedDir),
@@ -321,14 +298,14 @@ func writeMCRACerts(t *testing.T, e e2e.Environment) {
 	))
 }
 
-func writeMCRATenants(t *testing.T, e e2e.Environment) {
+func writeUserPermsTenants(t *testing.T, e e2e.Environment) {
 	t.Helper()
 	dir := filepath.Join(e.SharedDir(), configSharedDir)
 	testutil.Ok(t, os.MkdirAll(dir, 0o755))
-	testutil.Ok(t, os.WriteFile(filepath.Join(dir, "tenants.yaml"), []byte(mcraTenantsYAML), 0o644))
+	testutil.Ok(t, os.WriteFile(filepath.Join(dir, "tenants.yaml"), []byte(userpermsTenantsYAML), 0o644))
 }
 
-func mcraClient(t *testing.T, e e2e.Environment, certFile, keyFile string) *http.Client {
+func userpermsClient(t *testing.T, e e2e.Environment, certFile, keyFile string) *http.Client {
 	t.Helper()
 	return &http.Client{
 		Timeout: 30 * time.Second,
@@ -338,7 +315,7 @@ func mcraClient(t *testing.T, e e2e.Environment, certFile, keyFile string) *http
 	}
 }
 
-func mcraDo(t *testing.T, client *http.Client, url, header, value string) (int, []byte) {
+func userpermsDo(t *testing.T, client *http.Client, url, header, value string) (int, []byte) {
 	t.Helper()
 	deadline := time.Now().Add(15 * time.Second)
 	var (
@@ -365,7 +342,7 @@ func mcraDo(t *testing.T, client *http.Client, url, header, value string) (int, 
 	}
 }
 
-func assertMetricsUpstream(t *testing.T, hits []mcraUpstreamHit, tenant string, has, lacks []string) {
+func assertMetricsUpstream(t *testing.T, hits []userpermsUpstreamHit, tenant string, has, lacks []string) {
 	t.Helper()
 	testutil.Assert(t, len(hits) > 0, "%+v", hits)
 	for _, hit := range hits {
@@ -379,7 +356,7 @@ func assertMetricsUpstream(t *testing.T, hits []mcraUpstreamHit, tenant string, 
 	}
 }
 
-func assertTracesUpstream(t *testing.T, hits []mcraUpstreamHit, tenant string) {
+func assertTracesUpstream(t *testing.T, hits []userpermsUpstreamHit, tenant string) {
 	t.Helper()
 	testutil.Assert(t, len(hits) > 0, "%+v", hits)
 	for _, hit := range hits {
@@ -387,26 +364,19 @@ func assertTracesUpstream(t *testing.T, hits []mcraUpstreamHit, tenant string) {
 	}
 }
 
-func assertHubListedAsItself(t *testing.T, hits []mcraHubHit) {
+func assertHubImpersonates(t *testing.T, hits []userpermsHubHit, user, group string) {
 	t.Helper()
-	saw := map[string]bool{}
+	saw := false
 	for _, hit := range hits {
-		var resource string
-		switch {
-		case strings.HasSuffix(hit.path, "/multiclusterroleassignments"):
-			resource = "/multiclusterroleassignments"
-		case strings.HasSuffix(hit.path, "/placementdecisions"):
-			resource = "/placementdecisions"
-		default:
+		if !strings.HasSuffix(hit.path, "/userpermissions") {
 			continue
 		}
 		testutil.Equals(t, "Bearer gateway-token", hit.authorization, "%+v", hit)
-		testutil.Equals(t, "", hit.impersonateUser, "%+v", hit)
-		testutil.Equals(t, "", hit.impersonateGroup, "%+v", hit)
-		saw[resource] = true
+		testutil.Equals(t, user, hit.impersonateUser, "%+v", hit)
+		testutil.Equals(t, group, hit.impersonateGroup, "%+v", hit)
+		saw = true
 	}
-	testutil.Equals(t, true, saw["/multiclusterroleassignments"], "%+v", hits)
-	testutil.Equals(t, true, saw["/placementdecisions"], "%+v", hits)
+	testutil.Equals(t, true, saw, "%+v", hits)
 }
 
 func promError(body []byte) string {
@@ -447,7 +417,7 @@ func formatHits[T any](hits []T) string {
 	return strings.Join(lines, "\n")
 }
 
-type mcraHubHit struct {
+type userpermsHubHit struct {
 	method           string
 	path             string
 	authorization    string
@@ -455,7 +425,7 @@ type mcraHubHit struct {
 	impersonateGroup string
 }
 
-type mcraUpstreamHit struct {
+type userpermsUpstreamHit struct {
 	method       string
 	path         string
 	rawQuery     string
@@ -463,24 +433,24 @@ type mcraUpstreamHit struct {
 	xTenant      string
 }
 
-type mcraRecorded[T any] struct {
+type userpermsRecorded[T any] struct {
 	mu   sync.Mutex
 	hits []T
 }
 
-func (l *mcraRecorded[T]) add(hit T) {
+func (l *userpermsRecorded[T]) add(hit T) {
 	l.mu.Lock()
 	l.hits = append(l.hits, hit)
 	l.mu.Unlock()
 }
 
-func (l *mcraRecorded[T]) len() int {
+func (l *userpermsRecorded[T]) len() int {
 	l.mu.Lock()
 	defer l.mu.Unlock()
 	return len(l.hits)
 }
 
-func (l *mcraRecorded[T]) copy() []T {
+func (l *userpermsRecorded[T]) copy() []T {
 	l.mu.Lock()
 	defer l.mu.Unlock()
 	out := make([]T, len(l.hits))
@@ -488,7 +458,7 @@ func (l *mcraRecorded[T]) copy() []T {
 	return out
 }
 
-func (l *mcraRecorded[T]) after(n int) []T {
+func (l *userpermsRecorded[T]) after(n int) []T {
 	l.mu.Lock()
 	defer l.mu.Unlock()
 	if n > len(l.hits) {

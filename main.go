@@ -53,7 +53,7 @@ import (
 	tracesv1 "github.com/stolostron/mcoa-gateway/api/traces/v1"
 	"github.com/stolostron/mcoa-gateway/authentication"
 	"github.com/stolostron/mcoa-gateway/authorization"
-	"github.com/stolostron/mcoa-gateway/authorization/mcra"
+	"github.com/stolostron/mcoa-gateway/authorization/userperms"
 	"github.com/stolostron/mcoa-gateway/client"
 	"github.com/stolostron/mcoa-gateway/logger"
 	"github.com/stolostron/mcoa-gateway/ratelimit"
@@ -93,19 +93,20 @@ type config struct {
 
 	tenantsConfigPath string
 
-	debug           debugConfig
-	server          serverConfig
-	tls             tlsConfig
-	metrics         metricsConfig
-	logs            logsConfig
-	traces          tracesConfig
-	alertmanager    alertmanagerConfig
-	probes          probesConfig
-	middleware      middlewareConfig
-	internalTracing internalTracingConfig
-	mcraDisable     bool
-	mcraKubeconfig  string
-	mcraMaxTenants  int
+	debug               debugConfig
+	server              serverConfig
+	tls                 tlsConfig
+	metrics             metricsConfig
+	logs                logsConfig
+	traces              tracesConfig
+	alertmanager        alertmanagerConfig
+	probes              probesConfig
+	middleware          middlewareConfig
+	internalTracing     internalTracingConfig
+	userpermsDisable    bool
+	userpermsKubeconfig string
+	userpermsMaxTenants int
+	userpermsName       string
 }
 
 type debugConfig struct {
@@ -628,22 +629,26 @@ func main() {
 			}
 
 			// Write-only traces do not call readChain, so startup does not load the hub.
-			// --mcra.disable keeps the header-required chain and does not call the hub.
+			// --userperms.disable keeps the header-required chain and does not call the hub.
 			tracesRead := cfg.traces.enabled && (cfg.traces.readEndpoint != nil || cfg.traces.readTemplateEndpoint != "" || cfg.traces.tempoEndpoint != nil)
-			base := mcra.Options{
+			base := userperms.Options{
 				Logger:     logger,
-				MaxTenants: cfg.mcraMaxTenants,
-				Kubeconfig: cfg.mcraKubeconfig,
+				MaxTenants: cfg.userpermsMaxTenants,
+				Kubeconfig: cfg.userpermsKubeconfig,
+				Name:       cfg.userpermsName,
 			}
 			deriveOpts := base
-			deriveOpts.Mode = mcra.ModeDerive
+			deriveOpts.Mode = userperms.ModeDerive
 			intersectOpts := base
-			intersectOpts.Mode = mcra.ModeIntersect
-			readChain := func(header string, opts mcra.Options) authentication.Middleware {
-				if cfg.mcraDisable {
-					return mcra.HeaderChain(pm, header)
+			intersectOpts.Mode = userperms.ModeIntersect
+			readChain := func(header string, opts userperms.Options) authentication.Middleware {
+				if cfg.userpermsDisable {
+					return userperms.HeaderChain(pm, header)
 				}
-				return mcra.ReadChain(pm, header, opts)
+				if cfg.userpermsName == "" {
+					stdlog.Fatal("--userperms.name is required unless --userperms.disable is set")
+				}
+				return userperms.ReadChain(pm, header, opts)
 			}
 
 			// Metrics.
@@ -1304,11 +1309,13 @@ func parseFlags() (config, error) {
 		"The number of concurrent requests that can buffered.")
 	flag.DurationVar(&cfg.middleware.backLogDurationConcurrentRequests, "middleware.backlog-duration-concurrent-requests", 1*time.Millisecond,
 		"The time duration to buffer up concurrent requests.")
-	flag.BoolVar(&cfg.mcraDisable, "mcra.disable", false,
-		"Trust the client tenant header on read APIs and do not call the hub. Without this flag the gateway lists MulticlusterRoleAssignment and PlacementDecision as itself.")
-	flag.StringVar(&cfg.mcraKubeconfig, "mcra.kubeconfig", "",
-		"kubeconfig for listing MulticlusterRoleAssignment and PlacementDecision. Empty uses in-cluster config. Ignored when --mcra.disable is set.")
-	flag.IntVar(&cfg.mcraMaxTenants, "mcra.max-tenants", 0,
+	flag.BoolVar(&cfg.userpermsDisable, "userperms.disable", false,
+		"Trust the client tenant header on read APIs and do not call the hub. Without this flag the gateway lists the named UserPermission as the impersonated subject.")
+	flag.StringVar(&cfg.userpermsKubeconfig, "userperms.kubeconfig", "",
+		"kubeconfig for listing UserPermissions. Empty uses in-cluster config. Impersonation in the file is ignored. Ignored when --userperms.disable is set.")
+	flag.StringVar(&cfg.userpermsName, "userperms.name", "",
+		"Name of the UserPermission object whose status.bindings grant cluster access. Required unless --userperms.disable is set.")
+	flag.IntVar(&cfg.userpermsMaxTenants, "userperms.max-tenants", 0,
 		"Maximum ManagedClusters a derived read may cover. Values <= 0 use 100. "+
 			"Over the limit the request fails with 400 and the list is not truncated. "+
 			"Header intersection ignores this flag.")

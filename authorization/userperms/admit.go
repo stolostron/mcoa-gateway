@@ -1,4 +1,4 @@
-package mcra
+package userperms
 
 import (
 	"errors"

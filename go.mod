@@ -33,7 +33,7 @@ require (
 	github.com/prometheus/common v0.74.0
 	github.com/prometheus/prometheus v0.313.1
 	github.com/redis/rueidis v1.0.72
-	github.com/stolostron/multicluster-role-assignment v0.0.0-20261120190250-f4016e29b04c
+	github.com/stolostron/cluster-lifecycle-api v0.0.0-20261016140402-a0759edd9e0d
 	github.com/stretchr/testify v1.12.1
 	go.opentelemetry.io/contrib/instrumentation/net/http/otelhttp v0.72.0
 	go.opentelemetry.io/contrib/propagators/jaeger v1.43.0
@@ -49,7 +49,6 @@ require (
 	k8s.io/apimachinery v0.36.0
 	k8s.io/apiserver v0.35.10
 	k8s.io/client-go v0.35.10
-	open-cluster-management.io/api v1.4.0
 )
 
 require (
@@ -149,7 +148,6 @@ require (
 	k8s.io/streaming v0.36.0 // indirect
 	k8s.io/utils v0.0.0-20260210185600-b8788abfbbc2 // indirect
 	sigs.k8s.io/apiserver-network-proxy/konnectivity-client v0.33.1 // indirect
-	sigs.k8s.io/controller-runtime v0.23.3 // indirect
 	sigs.k8s.io/json v0.0.0-20250730193827-2d320260d730 // indirect
 	sigs.k8s.io/randfill v1.0.0 // indirect
 	sigs.k8s.io/structured-merge-diff/v6 v6.3.3 // indirect

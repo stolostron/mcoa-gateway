@@ -351,7 +351,8 @@ type apiOptions struct {
 	alertmanagerFanoutEndpoints []string
 	alertmanagerAccessorToken   string
 	ratelimiterAddr             string
-	mcraKubeconfig              string
+	userpermsKubeconfig         string
+	userpermsName               string
 	probesEndpoint              string
 	tracesWriteOTLPGRPCEndpoint string
 	tracesWriteOTLPHTTPEndpoint string
@@ -452,9 +453,10 @@ func withRateLimiter(addr string) apiOption {
 	}
 }
 
-func withMCRAKubeconfig(path string) apiOption {
+func withUserPerms(kubeconfig, name string) apiOption {
 	return func(o *apiOptions) {
-		o.mcraKubeconfig = path
+		o.userpermsKubeconfig = kubeconfig
+		o.userpermsName = name
 	}
 }
 
@@ -486,10 +488,11 @@ func newObservatoriumAPIService(
 		"--log.level":            logLevelDebug,
 	})
 
-	if opts.mcraKubeconfig != "" {
-		args = append(args, "--mcra.kubeconfig="+opts.mcraKubeconfig)
+	if opts.userpermsKubeconfig != "" {
+		args = append(args, "--userperms.kubeconfig="+opts.userpermsKubeconfig)
+		args = append(args, "--userperms.name="+opts.userpermsName)
 	} else {
-		args = append(args, "--mcra.disable=true")
+		args = append(args, "--userperms.disable=true")
 	}
 
 	if opts.metricsReadEndpoint != "" && opts.metricsWriteEndpoint != "" {
